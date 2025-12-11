@@ -1,0 +1,186 @@
+import xgboost as xgb
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import train_test_split
+df = pd.read_csv('Nall3.csv')
+feature_names = df.columns[0:9].tolist()
+print(feature_names)
+print(df.head())
+x = df.iloc[:, :-1].to_numpy()  
+y = df.iloc[:, -1].to_numpy()  
+X_train, X_test, y_train, y_test = train_test_split(x, y, test_size=0.2, random_state=77)  
+print(f"训练集特征形状: {X_train.shape}")
+print(f"测试集特征形状: {X_test.shape}")
+print(f"训练集目标形状: {y_train.shape}")
+print(f"测试集目标形状: {y_test.shape}")
+
+'''-------------------------Model parameters-------------------------'''
+
+params = {
+    'booster': 'gbtree',  
+    'objective': 'reg:squarederror', 
+    'eval_metric': 'rmse',
+    'verbosity':2,  
+    'tree_method':'auto',  
+    'max_depth': 6, 
+    'min_child_weight': 3, 
+    'gamma': 0,  
+    'subsample': 0.8,  
+    'colsample_bytree': 0.6,  
+    'alpha': 1,  
+    'lambda': 2, 
+    'eta': 0.3, 
+    'max_delta_step': 2, 
+    'nthread': -1,  
+    'seed': 2025, 
+    }
+
+'''-------------------------Structural -------------------------'''
+
+dtrain = xgb.DMatrix(X_train, label=y_train)
+dtest = xgb.DMatrix(X_test, label=y_test)
+
+'''-------------------------Train the model-------------------------'''
+
+num_round = 500
+evals = [(dtrain, 'train'), (dtest, 'test')]
+model = xgb.train(
+    params,
+    dtrain,
+    num_round,
+    evals=evals,
+    early_stopping_rounds=50,
+    verbose_eval=100
+)
+
+predictions = model.predict(dtest)
+
+'''-------------------------Evaluation model-------------------------'''
+
+from sklearn.metrics import mean_squared_error, r2_score
+rmse = np.sqrt(mean_squared_error(y_test, predictions))
+r2 = r2_score(y_test, predictions)
+print(f"测试集RMSE: {rmse:.4f}")
+print(f"测试集R²: {r2:.4f}")
+
+'''-------------------------Import the database and the environment-------------------------'''
+
+import shap
+import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
+from scipy.optimize import curve_fit
+import matplotlib
+from matplotlib.ticker import FormatStrFormatter
+matplotlib.use('TkAgg')
+plt.rcParams['font.family'] = 'Times New Roman'
+plt.rcParams['axes.unicode_minus'] = False
+plt.rcParams['font.weight'] = 'bold'
+plt.rcParams['axes.labelweight'] = 'bold'
+plt.rcParams['axes.titleweight'] = 'bold'
+
+'''------------------------- Explanation -------------------------'''
+
+rng = np.random.default_rng(42) 
+bg_idx = rng.choice(len(X_train), size=800, replace=False)  
+background = X_train[bg_idx]  
+explainer = shap.TreeExplainer(model, data=background, feature_perturbation="interventional")
+sample_idx = rng.choice(len(X_test), size=700, replace=False)  
+X_sample = X_test[sample_idx]
+shap_values = explainer.shap_values(X_sample)  
+mean_abs_shap_values = np.mean(np.abs(shap_values), axis=0)
+sorted_indices = np.argsort(mean_abs_shap_values)[::-1]
+sorted_feature_names_for_bar = [feature_names[i] for i in sorted_indices]
+sorted_mean_abs_shap_values_for_bar = mean_abs_shap_values[sorted_indices]
+df_feature_importance = pd.DataFrame({
+    'name': sorted_feature_names_for_bar,
+    'value': sorted_mean_abs_shap_values_for_bar
+})
+
+'''------------------------- Color mapping -------------------------'''
+
+
+cmap_obj = plt.get_cmap('tab20')
+generated_colors = list(cmap_obj.colors[0:9])
+colors = generated_colors
+
+'''------------------------- Create a layout -------------------------'''
+
+fig = plt.figure(figsize=(20, 8))
+gs = gridspec.GridSpec(2, 4, figure=fig,
+                       width_ratios=[2, 1, 1, 1], height_ratios= [1, 1], wspace=0.4, hspace=0.55)
+ax_bar = fig.add_subplot(gs[:, 0])
+ax1 = fig.add_subplot(gs[0, 1])
+ax2 = fig.add_subplot(gs[0, 2])
+ax3 = fig.add_subplot(gs[0, 3])
+ax4 = fig.add_subplot(gs[1, 1])
+ax5 = fig.add_subplot(gs[1, 2])
+ax6 = fig.add_subplot(gs[1, 3])
+axes_scatter_flat = [ax1, ax2, ax3, ax4, ax5, ax6]
+
+'''------------------------- Feature importance bar chart-------------------------'''
+for i in range(9):
+    original_index = feature_names.index(sorted_feature_names_for_bar[i])
+    bar_color = colors[original_index]
+    ax_bar.barh(sorted_feature_names_for_bar[i], 
+                sorted_mean_abs_shap_values_for_bar[i], 
+                color=bar_color)
+ax_bar.invert_yaxis()
+ax_bar.set_xlabel('Mean(|SHAP| value)', fontsize=20)
+ax_bar.tick_params(axis='y', labelsize=20)
+ax_bar.tick_params(axis='x', labelsize=20)
+ax_bar.grid(False)
+for spine in ax_bar.spines.values():
+    spine.set_linewidth(1.5)
+
+'''-------------------------Fitting function and scatter plot-------------------------'''
+
+def polynomial_func(x, a, b, c):
+    return a * x ** 2 + b * x + c
+for i in range(6):
+    current_ax = axes_scatter_flat[i]
+    original_feature_index_to_plot = sorted_indices[i]
+    feature_name_to_plot = feature_names[original_feature_index_to_plot]
+    feature_color_for_plot = colors[original_feature_index_to_plot]
+    x_data_for_plot = X_sample[:, original_feature_index_to_plot]  
+    y_data_shap_for_plot = shap_values[:, original_feature_index_to_plot]
+    current_ax.scatter(x_data_for_plot, y_data_shap_for_plot, color=feature_color_for_plot, alpha=0.5, s=30,
+                       label='SHAP 值')
+    current_ax.axhline(0, color='gray', linestyle='--', linewidth=1.2)
+    sort_indices_fit = np.argsort(x_data_for_plot)
+    x_data_for_fit_sorted = x_data_for_plot[sort_indices_fit]
+    y_data_shap_for_fit_sorted = y_data_shap_for_plot[sort_indices_fit]
+    popt, pcov = curve_fit(polynomial_func, x_data_for_fit_sorted, y_data_shap_for_fit_sorted, maxfev=10000)
+    x_fit = np.linspace(x_data_for_fit_sorted.min(), x_data_for_fit_sorted.max(), 150)
+    y_fit = polynomial_func(x_fit, *popt) 
+    def confidence_band(x, func, popt, pcov, alpha=0.05):
+        from scipy.stats import t
+        n = len(y_fit)
+        p = len(popt)
+        dof = max(0, n - p)
+        jac = []
+        for xi in x:
+            eps = 1e-8
+            jac_row = []
+            for j in range(len(popt)):
+                popt_plus = popt.copy()
+                popt_plus[j] += eps
+                derivative = (func(xi, *popt_plus) - func(xi, *popt)) / eps
+                jac_row.append(derivative)
+            jac.append(jac_row)
+        jac = np.array(jac)
+        pred_var = np.array([jac_i @ pcov @ jac_i.T for jac_i in jac])
+        pred_std = np.sqrt(pred_var)
+        t_val = t.ppf(1 - alpha / 2, dof) if dof > 0 else 1.96
+        lower_bound = y_fit - t_val * pred_std
+        upper_bound = y_fit + t_val * pred_std
+        return lower_bound, upper_bound
+    lower_bound, upper_bound = confidence_band(x_fit, polynomial_func, popt, pcov, alpha=0.05)
+    current_ax.plot(x_fit, y_fit, color=feature_color_for_plot, linewidth=2, linestyle='-', label='shap value')
+    current_ax.fill_between(x_fit, lower_bound, upper_bound, color=feature_color_for_plot,alpha=0.15,label='95% near')
+    current_ax.set_xlabel(f'{feature_name_to_plot}', fontsize=20)
+    current_ax.set_ylabel('SHAP value', fontsize=20)   
+    current_ax.tick_params(axis='both', which='major', labelsize=20)
+    current_ax.yaxis.set_major_formatter(FormatStrFormatter('%.1f'))
+    for spine in current_ax.spines.values():
+        spine.set_linewidth(1.5)
+plt.show()
